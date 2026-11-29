@@ -1,0 +1,146 @@
+name: nightly
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.changed.outputs.changed }}
+      version: ${{ steps.upstream.outputs.version }}
+      commit: ${{ steps.upstream.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch upstream state
+        id: upstream
+        run: |
+          set -euo pipefail
+          version="$(curl -fsSL https://raw.githubusercontent.com/OpenBangla/OpenBangla-Keyboard/develop/version.txt | head -n1)"
+          commit="$(git ls-remote https://github.com/OpenBangla/OpenBangla-Keyboard.git refs/heads/develop | cut -f1)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+          printf 'commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"
+      - name: Compare with current nightly
+        id: changed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          UP_COMMIT: ${{ steps.upstream.outputs.commit }}
+        run: |
+          body="$(gh api "repos/${REPO}/releases/tags/nightly" --jq '.body' 2>/dev/null || true)"
+          if [[ "$body" == *"$UP_COMMIT"* ]]; then
+            printf 'changed=false\n' >> "$GITHUB_OUTPUT"
+          else
+            printf 'changed=true\n' >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: check
+    if: needs.check.outputs.changed == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: ubuntu
+            version: '24.04'
+            runner: ubuntu-latest
+            arch: amd64
+          - id: ubuntu
+            version: '24.04'
+            runner: ubuntu-24.04-arm
+            arch: arm64
+          - id: ubuntu
+            version: '25.10'
+            runner: ubuntu-latest
+            arch: amd64
+          - id: ubuntu
+            version: '25.10'
+            runner: ubuntu-24.04-arm
+            arch: arm64
+          - id: ubuntu
+            version: '26.04'
+            runner: ubuntu-latest
+            arch: amd64
+          - id: ubuntu
+            version: '26.04'
+            runner: ubuntu-24.04-arm
+            arch: arm64
+          - id: debian
+            version: '12'
+            runner: ubuntu-latest
+            arch: amd64
+          - id: debian
+            version: '12'
+            runner: ubuntu-24.04-arm
+            arch: arm64
+          - id: debian
+            version: '13'
+            runner: ubuntu-latest
+            arch: amd64
+          - id: debian
+            version: '13'
+            runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    env:
+      UP_COMMIT: ${{ needs.check.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build DEB
+        run: |
+          set -euo pipefail
+          image="obk-nightly-${{ matrix.id }}${{ matrix.version }}-${{ matrix.arch }}"
+          podman build \
+            --build-arg "DIST_ID=${{ matrix.id }}" \
+            --build-arg "DIST_VERSION=${{ matrix.version }}" \
+            --build-arg "OBK_REF=${UP_COMMIT}" \
+            -t "$image" .
+          mkdir -p artifacts
+          cid="$(podman create "$image")"
+          podman cp "$cid:/debs/." artifacts/
+          podman rm "$cid"
+          ls -l artifacts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nightly-${{ matrix.id }}${{ matrix.version }}-${{ matrix.arch }}
+          path: artifacts/*.deb
+          if-no-files-found: error
+
+  publish:
+    needs: [check, build]
+    if: needs.check.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      UP_VERSION: ${{ needs.check.outputs.version }}
+      UP_COMMIT: ${{ needs.check.outputs.commit }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Prepare release assets
+        run: |
+          set -euo pipefail
+          cd artifacts
+          sha256sum *.deb > SHA256SUMS
+          printf '%s\n' "$UP_VERSION" > VERSION
+          printf '%s\n' "$UP_COMMIT" > UPSTREAM_COMMIT
+      - name: Publish nightly release
+        run: |
+          set -euo pipefail
+          notes="Upstream ${UP_VERSION} at ${UP_COMMIT}"
+          title="Nightly ${UP_VERSION}"
+          if gh release view nightly >/dev/null 2>&1; then
+            gh release edit nightly --title "$title" --notes "$notes" --prerelease
+            gh release upload nightly artifacts/* --clobber
+          else
+            gh release create nightly artifacts/* --title "$title" --notes "$notes" --prerelease
+          fi

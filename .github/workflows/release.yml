@@ -1,0 +1,110 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: ubuntu
+            version: '24.04'
+            runner: ubuntu-latest
+            arch: amd64
+          - id: ubuntu
+            version: '24.04'
+            runner: ubuntu-24.04-arm
+            arch: arm64
+          - id: ubuntu
+            version: '25.10'
+            runner: ubuntu-latest
+            arch: amd64
+          - id: ubuntu
+            version: '25.10'
+            runner: ubuntu-24.04-arm
+            arch: arm64
+          - id: ubuntu
+            version: '26.04'
+            runner: ubuntu-latest
+            arch: amd64
+          - id: ubuntu
+            version: '26.04'
+            runner: ubuntu-24.04-arm
+            arch: arm64
+          - id: debian
+            version: '12'
+            runner: ubuntu-latest
+            arch: amd64
+          - id: debian
+            version: '12'
+            runner: ubuntu-24.04-arm
+            arch: arm64
+          - id: debian
+            version: '13'
+            runner: ubuntu-latest
+            arch: amd64
+          - id: debian
+            version: '13'
+            runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify tag matches VERSION
+        run: |
+          version="$(cat VERSION)"
+          if [[ "${GITHUB_REF_NAME:-}" == v* && "$version" != "${GITHUB_REF_NAME#v}" ]]; then
+            printf 'Tag %s does not match VERSION %s\n' "$GITHUB_REF_NAME" "$version" >&2
+            exit 1
+          fi
+      - name: Build DEB
+        run: |
+          set -euo pipefail
+          image="obk-deb-${{ matrix.id }}${{ matrix.version }}-${{ matrix.arch }}"
+          podman build \
+            --build-arg "DIST_ID=${{ matrix.id }}" \
+            --build-arg "DIST_VERSION=${{ matrix.version }}" \
+            --build-arg "OBK_REF=$(cat UPSTREAM_COMMIT)" \
+            -t "$image" .
+          mkdir -p artifacts
+          cid="$(podman create "$image")"
+          podman cp "$cid:/debs/." artifacts/
+          podman rm "$cid"
+          ls -l artifacts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb-${{ matrix.id }}${{ matrix.version }}-${{ matrix.arch }}
+          path: artifacts/*.deb
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Create SHA256SUMS
+        run: cd artifacts && sha256sum *.deb > SHA256SUMS
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          version="$(cat VERSION)"
+          tag="v${version}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" artifacts/* --clobber
+          else
+            gh release create "$tag" artifacts/* --title "$tag" --generate-notes
+          fi

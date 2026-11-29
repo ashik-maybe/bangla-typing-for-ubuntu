@@ -1,0 +1,19 @@
+name: checks
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install shellcheck
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+      - name: Syntax
+        run: bash -n install.sh && bash -n tests/detect_test.sh && bash -n uninstall.sh
+      - name: ShellCheck
+        run: shellcheck install.sh tests/detect_test.sh uninstall.sh
+      - name: Tests
+        run: bash tests/detect_test.sh

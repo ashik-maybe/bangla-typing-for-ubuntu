@@ -1,0 +1,60 @@
+name: update-upstream
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch upstream state
+        id: upstream
+        run: |
+          set -euo pipefail
+          version="$(curl -fsSL https://raw.githubusercontent.com/OpenBangla/OpenBangla-Keyboard/develop/version.txt | head -n1)"
+          commit="$(git ls-remote https://github.com/OpenBangla/OpenBangla-Keyboard.git refs/heads/develop | cut -f1)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+          printf 'commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"
+      - name: Detect change
+        id: changed
+        env:
+          UP_VERSION: ${{ steps.upstream.outputs.version }}
+          UP_COMMIT: ${{ steps.upstream.outputs.commit }}
+        run: |
+          if [[ "$(cat VERSION)" == "$UP_VERSION" && "$(cat UPSTREAM_COMMIT)" == "$UP_COMMIT" ]]; then
+            printf 'changed=false\n' >> "$GITHUB_OUTPUT"
+          else
+            printf 'changed=true\n' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Open update PR
+        if: steps.changed.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UP_VERSION: ${{ steps.upstream.outputs.version }}
+          UP_COMMIT: ${{ steps.upstream.outputs.commit }}
+        run: |
+          set -euo pipefail
+          branch="chore/upstream-${UP_COMMIT}"
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git checkout -b "$branch"
+          printf '%s\n' "$UP_VERSION" > VERSION
+          printf '%s\n' "$UP_COMMIT" > UPSTREAM_COMMIT
+          git add VERSION UPSTREAM_COMMIT
+          git commit -m "chore: update upstream to ${UP_COMMIT}"
+          git push origin "$branch"
+          gh pr create --base main --head "$branch" \
+            --title "chore: update upstream to ${UP_VERSION}" \
+            --body "Upstream version ${UP_VERSION}, commit ${UP_COMMIT}. Merge, then tag v${UP_VERSION} to publish DEBs." || true

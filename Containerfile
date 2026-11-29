@@ -15,6 +15,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         cmake \
         ninja-build \
         build-essential \
+        file \
         pkg-config \
         libibus-1.0-dev \
         libfcitx5core-dev \

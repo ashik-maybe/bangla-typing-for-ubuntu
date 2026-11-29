@@ -10,12 +10,11 @@ ENV DIST=${DIST_ID}${DIST_VERSION}
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
+        curl \
         git \
         cmake \
         ninja-build \
         build-essential \
-        rustc \
-        cargo \
         pkg-config \
         libibus-1.0-dev \
         libfcitx5core-dev \
@@ -26,12 +25,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         dpkg-dev \
     && rm -rf /var/lib/apt/lists/*
 
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+        | sh -s -- -y --profile minimal --default-toolchain stable
+
 RUN git clone --filter=blob:none --no-checkout \
         https://github.com/OpenBangla/OpenBangla-Keyboard.git /src \
     && git -C /src checkout --detach "${OBK_REF}" \
     && git -C /src submodule update --init --recursive
 
 RUN set -eu; \
+    . /root/.cargo/env; \
     arch="$(dpkg --print-architecture)"; \
     export ARCH_SUFFIX="_${arch}"; \
     cmake -S /src -B /build -G Ninja \
